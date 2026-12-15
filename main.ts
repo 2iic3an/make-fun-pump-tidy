@@ -47,10 +47,18 @@ const PEAK_FLOOR = 0.72;
 const MAX_TRADES = 40;
 const QUOTA_MINTS = 26;
 const QUOTA_AFTER_SLOTS = 34000;
+// A curve can pass every filter above on stale evidence: trades that
+// happened twenty minutes ago say nothing about the next minute. The
+// burst counter below decays with a ~150-slot half-life and counts
+// only very recent trades, so an entry also needs the curve to be
+// actively trading right now, not merely to have traded once.
+const MIN_BURST = 1.8;
+const BURST_HALF_LIFE = 150;
 
 interface Track {
   created: number;
   trades: number;
+  burst: number;
   buyers: Set<string>;
   buyFlow: number;
   sellFlow: number;
@@ -75,6 +83,7 @@ function newTrack(slot: number): Track {
   return {
     created: slot,
     trades: 0,
+    burst: 0,
     buyers: new Set(),
     buyFlow: 0,
     sellFlow: 0,
@@ -110,8 +119,10 @@ await runBot({
         const decay = Math.pow(0.5, gap / 150);
         t.buyFlow *= decay;
         t.sellFlow *= decay;
+        t.burst *= Math.pow(0.5, gap / BURST_HALF_LIFE);
         t.flowSlot = slot;
       }
+      t.burst += 1;
       const sol = Number(BigInt(e.sol_amount)) / 1e9;
       if (e.is_buy) {
         t.buyFlow += sol;
@@ -207,6 +218,11 @@ await runBot({
         if (reserveSol > MAX_RESERVE_SOL) continue;
         if (t.trades < (quotaMode ? 8 : MIN_TRADES)) continue;
         if (t.buyers.size < (quotaMode ? 5 : MIN_BUYERS)) continue;
+        // Still trading now, not just historically (see MIN_BURST).
+        // Quota mode halves the bar rather than dropping it: a dead
+        // curve bought only to fill the mint count still pays fees
+        // and slippage on the way out.
+        if (t.burst < (quotaMode ? MIN_BURST / 2 : MIN_BURST)) continue;
         const flow = t.buyFlow + t.sellFlow;
         if (flow <= 0) continue;
         const flowShare = t.buyFlow / flow;
@@ -229,7 +245,9 @@ await runBot({
         if (mom > (quotaMode ? Math.max(1.35, MAX_MOMENTUM) : MAX_MOMENTUM)) continue;
         if (t.peak > 0 && p < t.peak * PEAK_FLOOR) continue;
         if (state.maxBuyLamports(mint) < MIN_BUY) continue;
-        const score = flowShare * 2 + Math.min(mom, 2) + Math.min(t.buyers.size, 20) / 20;
+        const burstScore = Math.min(t.burst, 8) / 16;
+        const score =
+          flowShare * 2 + Math.min(mom, 2) + Math.min(t.buyers.size, 20) / 20 + burstScore;
         cands.push({ mint, score });
       }
       cands.sort((a, b) => b.score - a.score);
