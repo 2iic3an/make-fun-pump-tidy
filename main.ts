@@ -46,7 +46,7 @@ const STALE_SLOTS = 600;
 const PEAK_FLOOR = 0.72;
 const MAX_TRADES = 40;
 const QUOTA_MINTS = 26;
-const QUOTA_AFTER_SLOTS = 38000;
+const QUOTA_AFTER_SLOTS = 34000;
 
 interface Track {
   created: number;
