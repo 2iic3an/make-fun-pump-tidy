@@ -54,6 +54,12 @@ const QUOTA_AFTER_SLOTS = 34000;
 // actively trading right now, not merely to have traded once.
 const MIN_BURST = 1.8;
 const BURST_HALF_LIFE = 150;
+// This variant enters broader and cheaper, so it also de-risks late
+// curves explicitly: past this reserve the remaining upside to
+// graduation is thin and a single whale exit moves the price hard,
+// so the stake halves instead of the entry being skipped outright.
+const LATE_RESERVE_SOL = 40;
+const LATE_STAKE_DIVISOR = 2n;
 
 interface Track {
   created: number;
@@ -202,7 +208,7 @@ await runBot({
 
     if (slotsFree > 0 && traded.size < MAX_TRADES && orders.length < state.hello.caps.max_orders_per_batch) {
       const seen = new Set<string>();
-      const cands: Array<{ mint: string; score: number }> = [];
+      const cands: Array<{ mint: string; score: number; late: boolean }> = [];
       for (const e of batch.events) {
         if (e.event !== 'TradeEvent' || seen.has(e.mint)) continue;
         seen.add(e.mint);
@@ -248,14 +254,17 @@ await runBot({
         const burstScore = Math.min(t.burst, 8) / 16;
         const score =
           flowShare * 2 + Math.min(mom, 2) + Math.min(t.buyers.size, 20) / 20 + burstScore;
-        cands.push({ mint, score });
+        cands.push({ mint, score, late: reserveSol > LATE_RESERVE_SOL });
       }
       cands.sort((a, b) => b.score - a.score);
       for (const c of cands) {
         if (slotsFree <= 0) break;
         if (orders.length >= state.hello.caps.max_orders_per_batch) break;
         const cap = state.maxBuyLamports(c.mint);
-        const want = quotaMode ? MIN_BUY + MIN_BUY / 4n : STAKE;
+        // Late curves get half stake (see LATE_RESERVE_SOL); quota
+        // entries are already minimum-size and stay as they are.
+        const baseStake = c.late ? STAKE / LATE_STAKE_DIVISOR : STAKE;
+        const want = quotaMode ? MIN_BUY + MIN_BUY / 4n : baseStake;
         const amount = cap < want ? cap : want;
         if (amount < MIN_BUY) continue;
         if (free - amount - tx < cashFloor) break;
